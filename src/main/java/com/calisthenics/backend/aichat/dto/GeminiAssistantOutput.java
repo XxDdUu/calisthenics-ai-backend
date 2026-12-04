@@ -15,7 +15,7 @@ import java.math.BigDecimal;
 public class GeminiAssistantOutput {
 
     /**
-     * Detected intent: "WORKOUT_PLAN", "PR_RECORD", "PROGRESS_ANALYSIS", "RECOVERY_CHECK", or "GENERAL_CHAT"
+     * Detected intent: "WORKOUT_PLAN", "PR_RECORD", "PROGRESS_ANALYSIS", "RECOVERY_CHECK", "APP_NAVIGATION", or "GENERAL_CHAT"
      */
     private String intent;
 
@@ -53,6 +53,36 @@ public class GeminiAssistantOutput {
      */
     @JsonProperty("recovery_action")
     private RecoveryAction recoveryAction;
+
+    /**
+     * Navigation destination & parameters when user requests opening or navigating to an app feature (intent APP_NAVIGATION).
+     */
+    @JsonProperty("navigation_action")
+    private NavigationAction navigationAction;
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class NavigationAction {
+        @JsonProperty("destination")
+        private String destination;
+
+        @JsonProperty("exercise")
+        private String exercise;
+
+        @JsonProperty("difficulty")
+        private String difficulty;
+
+        @JsonProperty("is_ambiguous")
+        private Boolean isAmbiguous;
+
+        @JsonProperty("clarification_question")
+        private String clarificationQuestion;
+
+        @JsonProperty("unavailable_reason")
+        private String unavailableReason;
+    }
 
     @Data
     @Builder

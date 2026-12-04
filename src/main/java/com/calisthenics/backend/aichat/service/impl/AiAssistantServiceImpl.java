@@ -10,6 +10,7 @@ import com.calisthenics.backend.aichat.repository.AiConversationRepository;
 import com.calisthenics.backend.aichat.repository.AiMessageRepository;
 import com.calisthenics.backend.aichat.service.AiAssistantService;
 import com.calisthenics.backend.aichat.service.AiWorkoutRecommendationService;
+import com.calisthenics.backend.aichat.service.AppNavigationActionService;
 import com.calisthenics.backend.aichat.service.UserAiWorkoutToolService;
 import com.calisthenics.backend.aichat.service.WorkoutPlanAuditService;
 import com.calisthenics.backend.aichat.service.WorkoutPlanChangePreviewService;
@@ -102,6 +103,9 @@ public class AiAssistantServiceImpl implements AiAssistantService {
 
     @Autowired(required = false)
     private RecoveryChatHandler recoveryChatHandler;
+
+    @Autowired(required = false)
+    private AppNavigationActionService appNavigationActionService;
 
     private static final Pattern EXERCISE_ID_TAG_PATTERN =
             Pattern.compile("\\[exerciseId=(\\d+)]", Pattern.CASE_INSENSITIVE);
@@ -432,8 +436,13 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                         ? workoutPlanAuditService.loadAthleteProfileSnapshot(userId, activePlanContext.orElse(null))
                         : null;
 
-        WorkoutIntentClassification preClassifiedWorkout = classifyWorkoutIntent(
-                userContent, fullPriorHistory, activePlanContext.orElse(null));
+        Optional<GeminiAssistantOutput> preClassifiedNavigation = appNavigationActionService != null
+                ? appNavigationActionService.tryDeterministicNavigation(userContent, isVn)
+                : Optional.empty();
+
+        WorkoutIntentClassification preClassifiedWorkout = preClassifiedNavigation.isPresent()
+                ? null
+                : classifyWorkoutIntent(userContent, fullPriorHistory, activePlanContext.orElse(null));
 
         List<GeminiRequestDto.Content> geminiContents = new ArrayList<>();
         for (AiMessage msg : history) {
@@ -461,10 +470,11 @@ public class AiAssistantServiceImpl implements AiAssistantService {
             }
         }
 
-        // 4. Call Gemini Structured Intent Classifier & Assistant (skip when deterministic read-only or exercise-mutation intent applies)
-        GeminiAssistantOutput assistantOutput = null;
-        if (preClassifiedWorkout == null
-                || (!preClassifiedWorkout.readOnly() && !isDeterministicWorkoutTool(preClassifiedWorkout.toolName()))) {
+        // 4. Call Gemini Structured Intent Classifier & Assistant (skip when deterministic read-only, navigation, or exercise-mutation intent applies)
+        GeminiAssistantOutput assistantOutput = preClassifiedNavigation.orElse(null);
+        if (assistantOutput == null
+                && (preClassifiedWorkout == null
+                || (!preClassifiedWorkout.readOnly() && !isDeterministicWorkoutTool(preClassifiedWorkout.toolName())))) {
             try {
                 assistantOutput = geminiApiClient.callAssistant(systemPrompt, geminiContents).orElse(null);
             } catch (Exception ex) {
@@ -538,6 +548,14 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                 replyContent = recoveryResult.reply();
             }
             actionMetadataJson = recoveryResult.metadataJson();
+        } else if (AppNavigationActionService.INTENT_APP_NAVIGATION.equalsIgnoreCase(detectedIntent)
+                && appNavigationActionService != null) {
+            AppNavigationActionService.NavigationResult navResult = appNavigationActionService.resolveAction(
+                    userContent, assistantOutput.getNavigationAction(), replyContent, user, isVn);
+            if (navResult.reply() != null && !navResult.reply().isBlank()) {
+                replyContent = navResult.reply();
+            }
+            actionMetadataJson = navResult.metadataJson();
         }
 
         if (replyContent == null || replyContent.isBlank()) {
@@ -665,7 +683,12 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         sb.append("10. 'RECOVERY_CHECK' (READ-ONLY PLAN; RECOVERY CHECK-IN): The user mentions fatigue, exhaustion, poor sleep, low energy, heavy muscle soreness, low motivation, pain/injury, feeling run down, or asks whether they should rest or deload (e.g., 'I've been feeling quite exhausted these past few days', 'My shoulder hurts during dips', 'Should I deload?', 'Mấy hôm nay tôi thấy rất mệt và mất ngủ').\n");
         sb.append("   - Populate 'recovery_action' ONLY with fields the user explicitly stated; NEVER invent or default unstated values.\n");
         sb.append("   - NEVER modify any workout plan, NEVER diagnose injuries, and NEVER claim to monitor in the background.\n");
-        sb.append("11. 'GENERAL_CHAT': Form tips, exercise breakdowns, mobility advice, or motivation.\n");
+        sb.append("11. 'APP_NAVIGATION': The user explicitly asks to open, access, navigate to, go to, or start a specific SKY feature/screen in English or Vietnamese (e.g., 'I want to live analyze my planche', 'Take me to front lever live analysis', 'Can you open live analysis for pull-ups?', 'Open my workout history', 'Show my recovery dashboard', 'Create a new workout', 'I want to analyze my training progress', 'I want to discover coaches', 'Open my profile', 'Tôi muốn phân tích Planche trực tiếp', 'Đưa tôi đến Live Analysis').\n");
+        sb.append("   - Populate 'navigation_action.destination' ONLY with one of: LIVE_ANALYSIS, WORKOUT_HISTORY, WORKOUT_PLANNER, RECOVERY_DASHBOARD, PROGRESS_DASHBOARD, DISCOVER_COACHES, PROFILE, AI_COACH.\n");
+        sb.append("   - Extract optional parameters in 'navigation_action.exercise' (preserving exact variation such as 'Full Planche', 'Straddle Planche', 'Planche', 'Front Lever', 'Pull-ups') and 'navigation_action.difficulty' ('BEGINNER', 'INTERMEDIATE', 'ADVANCED').\n");
+        sb.append("   - MANDATORY RULES: Prioritize APP_NAVIGATION over general advice or PR recaps when the user wants to open a feature. NEVER ask the user to repeat an exercise they already named. NEVER claim Live Analysis has already started before the screen opens. NEVER invent URLs or raw route paths. For conversational analytical questions like 'How is my Planche progressing?', use PROGRESS_ANALYSIS instead of APP_NAVIGATION.\n");
+        sb.append("   - If the user asks to open Live Analysis without naming an exercise (e.g. 'Đưa tôi đến Live Analysis'), set destination=LIVE_ANALYSIS with is_ambiguous=false and omit exercise so they can choose an exercise on the Live Analysis screen.\n");
+        sb.append("12. 'GENERAL_CHAT': Form tips, exercise breakdowns, mobility advice, or motivation.\n");
         sb.append("   - Provide structured, rich Markdown responses (headers, bold, bullet points).\n");
         return sb.toString();
     }
@@ -1623,19 +1646,19 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         WorkoutDayOfWeek prevDay = findLastAssistantDay(priorHistory);
         boolean hasWorkoutHistoryContext = prevIntent != null && prevIntent.startsWith("WORKOUT_");
 
-        boolean mentionsPlanOrSchedule = lower.contains("workout plan")
-                || lower.contains("training plan")
+        boolean mentionsPlanOrSchedule = containsWord(lower, "workout plan")
+                || containsWord(lower, "training plan")
                 || lower.contains("workout schedule")
                 || lower.contains("weekly schedule")
                 || lower.contains("weekly routine")
                 || lower.contains("workout routine")
                 || lower.contains("training split")
-                || lower.contains("current plan")
-                || lower.contains("my plan")
+                || containsWord(lower, "current plan")
+                || containsWord(lower, "my plan")
                 || lower.contains("my schedule")
                 || lower.contains("my routine")
-                || lower.contains("plan") && (lower.contains("show") || lower.contains("create") || lower.contains("replace") || lower.contains("regenerate") || lower.contains("remove") || lower.contains("assign") || lower.contains("update") || lower.contains("my"))
-                || lower.contains("routine") && (lower.contains("show") || lower.contains("create") || lower.contains("generate") || lower.contains("replace") || lower.contains("my"))
+                || containsWord(lower, "plan") && (lower.contains("show") || lower.contains("create") || lower.contains("replace") || lower.contains("regenerate") || lower.contains("remove") || lower.contains("assign") || lower.contains("update") || containsWord(lower, "my"))
+                || lower.contains("routine") && (lower.contains("show") || lower.contains("create") || lower.contains("generate") || lower.contains("replace") || containsWord(lower, "my"))
                 || lower.contains("lịch tập")
                 || lower.contains("kế hoạch tập");
 
@@ -2461,6 +2484,14 @@ public class AiAssistantServiceImpl implements AiAssistantService {
     ) {
         String lower = userMessage.toLowerCase();
 
+        if (appNavigationActionService != null) {
+            Optional<GeminiAssistantOutput> navFallback = appNavigationActionService.tryDeterministicNavigation(
+                    userMessage, isVietnamese(userMessage));
+            if (navFallback.isPresent()) {
+                return navFallback.get();
+            }
+        }
+
         // 0. Coach Information Check BEFORE profile update check (e.g. "Show my coach profile" contains "profile")
         if (isCoachInfoRequest(lower)) {
             return GeminiAssistantOutput.builder()
@@ -2572,7 +2603,7 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                             .build())
                     .build();
         }
-        if (lower.contains("plan") || lower.contains("routine") || lower.contains("split") || lower.contains("schedule")) {
+        if (containsWord(lower, "plan") || lower.contains("routine") || lower.contains("split") || lower.contains("schedule")) {
             return GeminiAssistantOutput.builder()
                     .intent("WORKOUT_PLAN")
                     .reply("Generating your personalized calisthenics routine...")
@@ -2754,6 +2785,7 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                 case "PROGRESS_ANALYSIS" -> "Progress Analysis";
                 case "PROFILE_UPDATE" -> "Profile Update";
                 case "RECOVERY_CHECK" -> "Recovery Check-In";
+                case "APP_NAVIGATION" -> "App Navigation";
                 default -> "Calisthenics Coaching";
             };
         }
@@ -2802,6 +2834,9 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                 metadata = hydrated;
             }
         }
+        List<AiAgentActionDto> actions = appNavigationActionService != null
+                ? appNavigationActionService.extractActionsFromMetadata(metadata)
+                : List.of();
         return AiMessageResponse.builder()
                 .id(message.getId())
                 .conversationId(message.getConversation().getId())
@@ -2809,6 +2844,7 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                 .content(message.getContent())
                 .intent(message.getIntent())
                 .metadata(metadata)
+                .actions(actions)
                 .createdAt(message.getCreatedAt())
                 .build();
     }

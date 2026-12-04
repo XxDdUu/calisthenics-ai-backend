@@ -616,6 +616,7 @@ public class GeminiApiClient {
                         "PROGRESS_ANALYSIS",
                         "PROFILE_UPDATE",
                         "RECOVERY_CHECK",
+                        "APP_NAVIGATION",
                         "GENERAL_CHAT"
                 ),
                 "description", "Detected user intent"
@@ -644,6 +645,47 @@ public class GeminiApiClient {
         recoverySchema.put("type", "OBJECT");
         recoverySchema.put("properties", recoveryProperties);
         rootProperties.put("recovery_action", recoverySchema);
+
+        Map<String, Object> navigationProperties = new LinkedHashMap<>();
+        navigationProperties.put("destination", Map.of(
+                "type", "STRING",
+                "enum", List.of(
+                        "LIVE_ANALYSIS",
+                        "WORKOUT_HISTORY",
+                        "WORKOUT_PLANNER",
+                        "RECOVERY_DASHBOARD",
+                        "PROGRESS_DASHBOARD",
+                        "DISCOVER_COACHES",
+                        "PROFILE",
+                        "AI_COACH"
+                ),
+                "description", "Registered SKY application destination to navigate to"
+        ));
+        navigationProperties.put("exercise", Map.of(
+                "type", "STRING",
+                "description", "Specific exercise requested by the user (e.g. Planche, Full Planche, Straddle Planche, Front Lever, Pull-ups)"
+        ));
+        navigationProperties.put("difficulty", Map.of(
+                "type", "STRING",
+                "enum", List.of("BEGINNER", "INTERMEDIATE", "ADVANCED"),
+                "description", "Optional difficulty level for Workout Planner"
+        ));
+        navigationProperties.put("is_ambiguous", Map.of(
+                "type", "BOOLEAN",
+                "description", "True only if user wants to analyze an unspecified exercise without asking to open the Live Analysis screen itself"
+        ));
+        navigationProperties.put("clarification_question", Map.of(
+                "type", "STRING",
+                "description", "Short clarification question when is_ambiguous is true"
+        ));
+        navigationProperties.put("unavailable_reason", Map.of(
+                "type", "STRING",
+                "description", "Reason code if the requested destination is restricted or unavailable"
+        ));
+        Map<String, Object> navigationSchema = new LinkedHashMap<>();
+        navigationSchema.put("type", "OBJECT");
+        navigationSchema.put("properties", navigationProperties);
+        rootProperties.put("navigation_action", navigationSchema);
 
         Map<String, Object> rootSchema = new LinkedHashMap<>();
         rootSchema.put("type", "OBJECT");

@@ -6,6 +6,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.ZonedDateTime;
+import java.util.List;
 
 @Data
 @Builder
@@ -19,5 +20,7 @@ public class AiMessageResponse {
     private String content;
     private String intent;
     private String metadata;
+    @Builder.Default
+    private List<AiAgentActionDto> actions = List.of();
     private ZonedDateTime createdAt;
 }
