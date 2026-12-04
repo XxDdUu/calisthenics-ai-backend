@@ -893,11 +893,8 @@ public class AiWorkoutRecommendationService {
         if (lower == null || lower.isBlank()) {
             return false;
         }
-        return lower.contains("missing anything")
-                || lower.contains("improve in my")
-                || lower.contains("should i improve")
-                || lower.contains("can i improve")
-                || lower.contains("improve my")
+        boolean mentionsProgram = mentionsWorkoutProgramNoun(lower);
+        if (lower.contains("missing anything")
                 || lower.contains("neglecting")
                 || lower.contains("neglected")
                 || lower.contains("weakness")
@@ -910,15 +907,52 @@ public class AiWorkoutRecommendationService {
                 || lower.contains("program balanced")
                 || lower.contains("plan balanced")
                 || lower.contains("audit my")
+                || lower.contains("workout plan audit")
+                || lower.contains("training plan audit")
+                || lower.contains("weekly training volume")
+                || lower.contains("exercise distribution")
+                || lower.contains("muscle groups are overloaded")
+                || lower.contains("kiểm tra volume")
+                || lower.contains("volume giáo án")
+                || lower.contains("thiếu sót")
+                || lower.contains("bỏ sót")
+                || lower.contains("đánh giá lịch")) {
+            return true;
+        }
+        if ((lower.contains("improve in my")
+                || lower.contains("should i improve")
+                || lower.contains("can i improve")
+                || lower.contains("improve my")
                 || lower.contains("evaluate my")
                 || lower.contains("critique my")
                 || lower.contains("review my")
                 || lower.contains("assess my")
                 || lower.contains("analyze my")
-                || lower.contains("cải thiện")
-                || lower.contains("thiếu sót")
-                || lower.contains("bỏ sót")
-                || lower.contains("đánh giá lịch");
+                || lower.contains("analyse my")
+                || lower.contains("cải thiện"))
+                && mentionsProgram) {
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean mentionsWorkoutProgramNoun(String lower) {
+        if (lower == null || lower.isBlank()) {
+            return false;
+        }
+        return lower.contains("workout plan")
+                || lower.contains("training plan")
+                || lower.contains("training program")
+                || lower.contains("workout program")
+                || lower.contains("program")
+                || lower.contains("routine")
+                || lower.contains("schedule")
+                || lower.contains("split")
+                || lower.contains("volume")
+                || lower.contains("giáo án")
+                || lower.contains("lịch tập")
+                || lower.matches(".*\\bplan\\b.*")
+                || lower.matches(".*\\bworkout\\b.*");
     }
 
     public String extractCriteriaKey(String prompt) {

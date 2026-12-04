@@ -29,6 +29,7 @@ import java.util.Set;
 public class AppNavigationActionService {
 
     public static final String INTENT_APP_NAVIGATION = "APP_NAVIGATION";
+    public static final String INTENT_LIVE_ANALYSIS = "LIVE_ANALYSIS";
     public static final String ACTION_TYPE_NAVIGATE = "NAVIGATE";
 
     public static final String DEST_LIVE_ANALYSIS = "LIVE_ANALYSIS";
@@ -88,8 +89,8 @@ public class AppNavigationActionService {
         String lower = userMessage.toLowerCase(Locale.ROOT).trim();
 
         // 0. Guard ordinary conversational questions (e.g. "How is my Planche progressing?")
-        // so they receive normal coaching/progress answers instead of forced navigation.
-        if (isConversationalProgressQuestion(lower)) {
+        // and explicit workout plan audit/volume queries so they never trigger navigation.
+        if (isConversationalProgressQuestion(lower) || isWorkoutProgramAuditOrVolumeQuery(lower)) {
             return Optional.empty();
         }
 
@@ -119,7 +120,9 @@ public class AppNavigationActionService {
 
         // 3. Explicit Live Analysis feature requests (EN + VI, including split VI words like "phân tích Planche trực tiếp")
         boolean explicitLiveAnalysis = containsAny(lower,
-                "live analysis", "live analyze", "live analyse", "live-analysis", "phân tích trực tiếp")
+                "live analysis", "live analyze", "live analyse", "live-analysis",
+                "real-time movement analysis", "realtime movement analysis", "real time movement analysis",
+                "phân tích trực tiếp")
                 || (lower.contains("phân tích") && lower.contains("trực tiếp"));
         if (explicitLiveAnalysis) {
             // If user explicitly asked for Live Analysis without specifying an exercise
@@ -127,12 +130,16 @@ public class AppNavigationActionService {
             return Optional.of(buildOutput(DEST_LIVE_ANALYSIS, exercise, null, false));
         }
 
-        // 4. Exercise-specific movement / form analysis requests (EN + VI)
-        boolean mentionsMovementAnalysis = containsAny(lower,
-                "analyze my", "analyse my", "form check", "pose analysis", "check my form",
-                "phân tích động tác", "phân tích tư thế", "kiểm tra động tác", "phân tích bài tập");
-        if (mentionsMovementAnalysis) {
-            if (exercise == null) {
+        // 4. Exercise-specific movement / form / camera analysis requests (EN + VI)
+        boolean mentionsFormCheck = containsAny(lower,
+                "form check", "pose analysis", "check my form",
+                "using the camera", "with the camera", "on camera",
+                "phân tích động tác", "phân tích tư thế", "kiểm tra động tác", "phân tích bài tập")
+                || (lower.contains("check") && lower.contains("form") && exercise != null);
+        boolean mentionsAnalyzeExercise = containsAny(lower, "analyze my", "analyse my")
+                && (exercise != null || containsAny(lower, "exercise", "movement", "form", "bài tập"));
+        if (mentionsFormCheck || mentionsAnalyzeExercise) {
+            if (exercise == null && !containsAny(lower, "real-time", "realtime", "camera")) {
                 return Optional.of(buildOutput(DEST_LIVE_ANALYSIS, null, null, true));
             }
             return Optional.of(buildOutput(DEST_LIVE_ANALYSIS, exercise, null, false));
@@ -145,11 +152,10 @@ public class AppNavigationActionService {
             return Optional.of(buildOutput(DEST_WORKOUT_HISTORY, null, null, false));
         }
 
-        // 6. Recovery Dashboard
+        // 6. Recovery Dashboard (explicit dashboard/screen opening only; "Check my recovery" routes to RECOVERY_ANALYSIS)
         if (containsAny(lower,
-                "recovery dashboard", "check my recovery", "open recovery", "show my recovery",
-                "my recovery", "recovery status", "deload dashboard",
-                "kiểm tra phục hồi", "bảng phục hồi", "mở phục hồi", "xem phục hồi")) {
+                "recovery dashboard", "open recovery", "show my recovery",
+                "deload dashboard", "bảng phục hồi", "mở phục hồi", "xem phục hồi")) {
             return Optional.of(buildOutput(DEST_RECOVERY_DASHBOARD, null, null, false));
         }
 
@@ -336,15 +342,27 @@ public class AppNavigationActionService {
         }
     }
 
+    private static boolean isWorkoutProgramAuditOrVolumeQuery(String lower) {
+        return containsAny(lower,
+                "audit my", "workout plan audit", "training plan audit",
+                "weekly training volume", "training volume", "exercise distribution",
+                "muscle groups are overloaded", "kiểm tra volume", "volume giáo án",
+                "đánh giá lịch")
+                || (containsAny(lower, "analyze my", "analyse my", "evaluate my", "review my")
+                && containsAny(lower, "workout plan", "training plan", "training program", "workout program", "routine", "schedule", "giáo án", "lịch tập"));
+    }
+
     private static boolean isConversationalProgressQuestion(String lower) {
         boolean asksQuestion = lower.startsWith("how ")
                 || lower.startsWith("how's")
                 || lower.startsWith("am i ")
                 || lower.contains("how is my")
                 || lower.contains("how's my")
+                || lower.contains("how has my")
                 || lower.contains("plateau")
                 || lower.contains("tiến bộ thế nào")
-                || lower.contains("có tiến bộ không");
+                || lower.contains("có tiến bộ không")
+                || lower.contains("đánh giá tiến độ");
         boolean explicitlyAsksToOpen = containsAny(lower,
                 "open ", "take me", "go to", "show my progress", "dashboard",
                 "mở ", "đưa tôi", "vào trang");
@@ -357,8 +375,9 @@ public class AppNavigationActionService {
             String difficulty,
             boolean isAmbiguous
     ) {
+        String resolvedIntent = DEST_LIVE_ANALYSIS.equals(destination) ? INTENT_LIVE_ANALYSIS : INTENT_APP_NAVIGATION;
         return GeminiAssistantOutput.builder()
-                .intent(INTENT_APP_NAVIGATION)
+                .intent(resolvedIntent)
                 .navigationAction(GeminiAssistantOutput.NavigationAction.builder()
                         .destination(destination)
                         .exercise(exercise)

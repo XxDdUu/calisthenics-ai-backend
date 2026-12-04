@@ -488,24 +488,51 @@ public class AiAssistantServiceImpl implements AiAssistantService {
             assistantOutput = fallbackIntentEngine(userContent, recentPrs, fullPriorHistory);
         }
 
-        // Guardrail: enforce deterministic read-only/write workout classification and explicit weekday priority
+        // Guardrail: enforce deterministic intent separation & tool execution validation.
+        // 1) Explicit navigation / Live Analysis takes top priority and must NEVER invoke Workout Plan Audit.
+        // 2) Incompatible Gemini tool calls (e.g. WORKOUT_CONSULTATION / WORKOUT_PLAN_AUDIT for a Live Analysis,
+        //    Progress, or Recovery request) are rejected and re-routed deterministically.
         WorkoutIntentClassification finalWorkoutDecision = reconcileWorkoutDecision(
                 preClassifiedWorkout, userContent, assistantOutput, fullPriorHistory);
 
-        // 6. Action Execution based on Intent
         String detectedIntent = finalWorkoutDecision != null
                 ? finalWorkoutDecision.intent()
                 : assistantOutput.getIntent();
+
+        if (preClassifiedNavigation.isEmpty()
+                && ((finalWorkoutDecision != null && TOOL_CONSULT_WORKOUT_PLAN.equals(finalWorkoutDecision.toolName()))
+                    || "WORKOUT_CONSULTATION".equalsIgnoreCase(detectedIntent)
+                    || "WORKOUT_PLAN_AUDIT".equalsIgnoreCase(detectedIntent))
+                && !isAuthorizedForWorkoutConsultationOrAudit(userContent, fullPriorHistory)) {
+            log.warn("Rejected incompatible workout consultation/audit tool call for intent={}. Re-routing safely.", detectedIntent);
+            finalWorkoutDecision = null;
+            if (isProgressAnalysisQuery(userContent.toLowerCase(Locale.US))) {
+                detectedIntent = "PROGRESS_ANALYSIS";
+            } else if (isRecoveryAnalysisQuery(userContent.toLowerCase(Locale.US))) {
+                detectedIntent = "RECOVERY_ANALYSIS";
+            } else {
+                detectedIntent = "GENERAL_CHAT";
+            }
+        }
+
+        // 6. Action Execution based on Intent
         String replyContent = assistantOutput.getReply();
         String actionMetadataJson = null;
+        String selectedHandler = "GeneralChatHandler";
+        String selectedTool = "none";
+        boolean toolSuccess = true;
 
         if ("PR_RECORD".equalsIgnoreCase(detectedIntent)) {
+            selectedHandler = "PrRecordHandler";
+            selectedTool = "record_personal_record";
             ActionResult prResult = executePrRecordAction(userId, userContent, assistantOutput.getPrAction());
             if (prResult.replyOverride != null) {
                 replyContent = prResult.replyOverride;
             }
             actionMetadataJson = prResult.metadataJson;
         } else if (finalWorkoutDecision != null) {
+            selectedHandler = "WorkoutToolHandler";
+            selectedTool = finalWorkoutDecision.toolName();
             ActionResult planResult = executeClassifiedWorkoutTool(
                     userId,
                     conversationId,
@@ -524,38 +551,66 @@ public class AiAssistantServiceImpl implements AiAssistantService {
             }
             actionMetadataJson = planResult.metadataJson;
         } else if ("WORKOUT_PLAN".equalsIgnoreCase(detectedIntent)) {
+            selectedHandler = "WorkoutPlanHandler";
+            selectedTool = UserAiWorkoutToolService.TOOL_CREATE_WORKOUT_PLAN;
             ActionResult planResult = executeWorkoutPlanAction(userId, userContent, assistantOutput.getWorkoutPlanAction(), request.getTimezone());
             if (planResult.replyOverride != null) {
                 replyContent = planResult.replyOverride;
             }
             actionMetadataJson = planResult.metadataJson;
         } else if ("PROGRESS_ANALYSIS".equalsIgnoreCase(detectedIntent)) {
+            selectedHandler = "ProgressAnalysisHandler";
+            selectedTool = "analyze_progress";
             ActionResult progressResult = executeProgressAnalysisAction(userId, recentPrs, recentSessions);
             if (progressResult.replyOverride != null && (replyContent == null || replyContent.isBlank())) {
                 replyContent = progressResult.replyOverride;
             }
             actionMetadataJson = progressResult.metadataJson;
         } else if ("PROFILE_UPDATE".equalsIgnoreCase(detectedIntent)) {
+            selectedHandler = "ProfileUpdateHandler";
+            selectedTool = "update_profile";
             ActionResult profileResult = executeProfileUpdateAction(userId, userContent, assistantOutput.getProfileUpdateAction());
             if (profileResult.replyOverride != null) {
                 replyContent = profileResult.replyOverride;
             }
             actionMetadataJson = profileResult.metadataJson;
-        } else if ("RECOVERY_CHECK".equalsIgnoreCase(detectedIntent) && geminiResponded && recoveryChatHandler != null) {
+        } else if (("RECOVERY_CHECK".equalsIgnoreCase(detectedIntent) || "RECOVERY_ANALYSIS".equalsIgnoreCase(detectedIntent))
+                && recoveryChatHandler != null) {
+            selectedHandler = "RecoveryAnalysisHandler";
+            selectedTool = "assess_recovery";
             RecoveryChatHandler.RecoveryChatResult recoveryResult = recoveryChatHandler.handle(
                     userId, userContent, assistantOutput.getRecoveryAction(), isVn);
             if (recoveryResult.reply() != null && !recoveryResult.reply().isBlank()) {
                 replyContent = recoveryResult.reply();
             }
             actionMetadataJson = recoveryResult.metadataJson();
-        } else if (AppNavigationActionService.INTENT_APP_NAVIGATION.equalsIgnoreCase(detectedIntent)
+            if ("RECOVERY_ANALYSIS".equalsIgnoreCase(detectedIntent) || isRecoveryAnalysisQuery(userContent.toLowerCase(Locale.US))) {
+                detectedIntent = "RECOVERY_ANALYSIS";
+            }
+        } else if ((AppNavigationActionService.INTENT_APP_NAVIGATION.equalsIgnoreCase(detectedIntent)
+                || AppNavigationActionService.INTENT_LIVE_ANALYSIS.equalsIgnoreCase(detectedIntent))
                 && appNavigationActionService != null) {
+            selectedHandler = "AppNavigationHandler";
+            selectedTool = AppNavigationActionService.INTENT_LIVE_ANALYSIS.equalsIgnoreCase(detectedIntent)
+                    ? "navigate_live_analysis"
+                    : "navigate_app_destination";
+            GeminiAssistantOutput.NavigationAction navInput = assistantOutput.getNavigationAction();
+            if (navInput == null && AppNavigationActionService.INTENT_LIVE_ANALYSIS.equalsIgnoreCase(detectedIntent)) {
+                navInput = GeminiAssistantOutput.NavigationAction.builder()
+                        .destination(AppNavigationActionService.DEST_LIVE_ANALYSIS)
+                        .isAmbiguous(false)
+                        .build();
+            }
             AppNavigationActionService.NavigationResult navResult = appNavigationActionService.resolveAction(
-                    userContent, assistantOutput.getNavigationAction(), replyContent, user, isVn);
+                    userContent, navInput, replyContent, user, isVn);
             if (navResult.reply() != null && !navResult.reply().isBlank()) {
                 replyContent = navResult.reply();
             }
             actionMetadataJson = navResult.metadataJson();
+            if (navResult.actions() != null && navResult.actions().stream()
+                    .anyMatch(a -> AppNavigationActionService.DEST_LIVE_ANALYSIS.equalsIgnoreCase(a.getDestination()))) {
+                detectedIntent = AppNavigationActionService.INTENT_LIVE_ANALYSIS;
+            }
         }
 
         if (replyContent == null || replyContent.isBlank()) {
@@ -583,7 +638,24 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         log.info("AI message processed in conversation={}. Intent={}, HasMetadata={}",
                 conversationId, detectedIntent, actionMetadataJson != null);
 
-        return mapToMessageResponse(savedAssistantMessage, userId);
+        AiMessageResponse response = mapToMessageResponse(savedAssistantMessage, userId);
+        boolean isSensitiveRecovery = "RECOVERY_CHECK".equalsIgnoreCase(detectedIntent)
+                || "RECOVERY_ANALYSIS".equalsIgnoreCase(detectedIntent);
+        String traceMessage = isSensitiveRecovery
+                ? "[REDACTED_RECOVERY_MESSAGE]"
+                : (userContent.length() > 160 ? userContent.substring(0, 160) + "..." : userContent);
+        String traceActions = response.getActions() != null && !response.getActions().isEmpty()
+                ? response.getActions().stream()
+                    .map(a -> a.getType() + "->" + a.getDestination() + a.getParameters())
+                    .collect(Collectors.joining(","))
+                : "none";
+        String finalResponseType = (response.getActions() != null && !response.getActions().isEmpty())
+                ? "TEXT_WITH_ACTIONS"
+                : (actionMetadataJson != null ? "TEXT_WITH_CARD" : "TEXT_ONLY");
+        log.info("AI_TRACE conversationId={} userMessage=\"{}\" detectedIntent={} selectedHandler={} selectedTool={} toolSuccess={} generatedActions=[{}] finalResponseType={}",
+                conversationId, traceMessage, detectedIntent, selectedHandler, selectedTool, toolSuccess, traceActions, finalResponseType);
+
+        return response;
     }
 
     private Long resolveFocusedExerciseId(Long explicitExerciseId, String userContent) {
@@ -669,7 +741,7 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         sb.append("2. 'WORKOUT_PLAN_VIEW' / 'WORKOUT_DAY_VIEW' / 'EXERCISE_DETAILS_VIEW' (STRICTLY READ-ONLY): The user asks to view, show, list, or explain their existing workout plan, weekly schedule, today's workout, or a specific day's workout (e.g., 'Show my workout plan', 'What am I training today?', 'Show Wednesday', 'Lịch tập của tôi thế nào?'). NEVER create or modify a workout plan for these queries.\n");
         sb.append("3. 'LIST_EXERCISES' (READ-ONLY INFORMATIONAL): The user asks for a list of exercises (e.g., 'List me some leg exercises', 'What exercises can I do for my legs?'). Return ONLY a clean numbered list of relevant exercises. NEVER analyze their workout plan, report muscle gaps, display weekly sets, suggest weekdays, ask which day to train, or append follow-up questions.\n");
         sb.append("4. 'EXERCISE_RECOMMENDATION' (READ-ONLY ADVISORY): The user asks for exercise recommendations (e.g., 'Recommend some exercises for handstand push-ups', 'Suggest exercises to improve my planche', 'Recommend some leg exercises to add to my leg day', 'What exercises am I missing in my current routine?'). Unless the user explicitly mentions their plan/routine/day, do NOT analyze their workout plan, report muscle gaps, display weekly sets, or suggest weekdays. NEVER modify the schedule automatically.\n");
-        sb.append("5. 'WORKOUT_CONSULTATION' (READ-ONLY COACHING): The user asks to evaluate, review, check recovery, muscle balance, or training volume of their workout routine or day (e.g., 'Is my leg day balanced?', 'Am I training my hamstrings enough?', 'Does my weekly routine have enough recovery?', 'Is my current planche training volume too high?'). NEVER modify the schedule.\n");
+        sb.append("5. 'WORKOUT_PLAN_AUDIT' / 'WORKOUT_CONSULTATION' (READ-ONLY COACHING): ONLY when the user explicitly asks to audit, evaluate, check muscle balance, exercise distribution, or weekly training volume of their workout program/routine/day (e.g., 'Audit my workout plan', 'Check my weekly training volume', 'Which muscle groups are overloaded?', 'Is my leg day balanced?', 'Kiểm tra volume giáo án của tôi'). NEVER execute Workout Plan Audit for Live Analysis, camera/form checks, or PR/progress queries.\n");
         sb.append("6. 'COACH_INFO' (READ-ONLY ACCOUNT LOOKUP): The user asks about their assigned human coach ('Who is my coach?', 'Show me my coach information', 'Show my coach profile'). Retrieve only real backend data.\n");
         sb.append("7. 'WORKOUT_PLAN' / 'WORKOUT_PLAN_UPDATE' (WRITE ONLY ON EXPLICIT REQUEST): The user explicitly commands creating, generating, replacing, regenerating, updating, adding specific exercises to, removing exercises from, or moving exercises between days in a workout plan.\n");
         sb.append("   - Populate 'workout_plan_action' with tool_name, prompt, fitness_level, duration_weeks, day_of_week, source_day_of_week (when moving), exercise_name, and detailed.\n");
@@ -680,13 +752,14 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         sb.append("   - Supported editable fields: display_name, full_name, bio, height_cm, weight_kg, experience_level, training_experience, primary_goals, training_interests, preferred_frequency, coaching_language, gender.\n");
         sb.append("   - If unambiguous and has specific field and value, set 'is_ambiguous=false' and populate 'profile_update_action'.\n");
         sb.append("   - If ambiguous or missing specific values (e.g. 'update my profile' without specifying what), set 'is_ambiguous=true' and ask what they want to change in 'clarification_question'.\n");
-        sb.append("10. 'RECOVERY_CHECK' (READ-ONLY PLAN; RECOVERY CHECK-IN): The user mentions fatigue, exhaustion, poor sleep, low energy, heavy muscle soreness, low motivation, pain/injury, feeling run down, or asks whether they should rest or deload (e.g., 'I've been feeling quite exhausted these past few days', 'My shoulder hurts during dips', 'Should I deload?', 'Mấy hôm nay tôi thấy rất mệt và mất ngủ').\n");
+        sb.append("10. 'RECOVERY_ANALYSIS' / 'RECOVERY_CHECK' (READ-ONLY PLAN; RECOVERY CHECK-IN): The user mentions fatigue, exhaustion, poor sleep, low energy, heavy muscle soreness, low motivation, pain/injury, feeling run down, asks to check their recovery, or asks whether they should rest or deload (e.g., 'Check my recovery', 'Should I deload next week?', 'My shoulder hurts during dips', 'Mấy hôm nay tôi thấy rất mệt và mất ngủ').\n");
         sb.append("   - Populate 'recovery_action' ONLY with fields the user explicitly stated; NEVER invent or default unstated values.\n");
         sb.append("   - NEVER modify any workout plan, NEVER diagnose injuries, and NEVER claim to monitor in the background.\n");
-        sb.append("11. 'APP_NAVIGATION': The user explicitly asks to open, access, navigate to, go to, or start a specific SKY feature/screen in English or Vietnamese (e.g., 'I want to live analyze my planche', 'Take me to front lever live analysis', 'Can you open live analysis for pull-ups?', 'Open my workout history', 'Show my recovery dashboard', 'Create a new workout', 'I want to analyze my training progress', 'I want to discover coaches', 'Open my profile', 'Tôi muốn phân tích Planche trực tiếp', 'Đưa tôi đến Live Analysis').\n");
+        sb.append("11. 'LIVE_ANALYSIS' / 'APP_NAVIGATION' (TOP PRIORITY FOR EXPLICIT FEATURE REQUESTS): The user explicitly asks to open, access, navigate to, go to, or start Live Analysis or another SKY feature/screen in English or Vietnamese (e.g., 'I want to live analyze my planche', 'Analyze my front lever using the camera', 'Start live analysis for pull-ups', 'I want to check my planche form', 'Open real-time movement analysis', 'Open my workout history', 'Show my recovery dashboard', 'Create a new workout', 'I want to analyze my training progress', 'Tôi muốn phân tích Planche trực tiếp', 'Mở Live Analysis cho Front Lever', 'Đưa tôi đến Live Analysis').\n");
+        sb.append("   - Use intent='LIVE_ANALYSIS' when destination is LIVE_ANALYSIS; otherwise use intent='APP_NAVIGATION'.\n");
         sb.append("   - Populate 'navigation_action.destination' ONLY with one of: LIVE_ANALYSIS, WORKOUT_HISTORY, WORKOUT_PLANNER, RECOVERY_DASHBOARD, PROGRESS_DASHBOARD, DISCOVER_COACHES, PROFILE, AI_COACH.\n");
         sb.append("   - Extract optional parameters in 'navigation_action.exercise' (preserving exact variation such as 'Full Planche', 'Straddle Planche', 'Planche', 'Front Lever', 'Pull-ups') and 'navigation_action.difficulty' ('BEGINNER', 'INTERMEDIATE', 'ADVANCED').\n");
-        sb.append("   - MANDATORY RULES: Prioritize APP_NAVIGATION over general advice or PR recaps when the user wants to open a feature. NEVER ask the user to repeat an exercise they already named. NEVER claim Live Analysis has already started before the screen opens. NEVER invent URLs or raw route paths. For conversational analytical questions like 'How is my Planche progressing?', use PROGRESS_ANALYSIS instead of APP_NAVIGATION.\n");
+        sb.append("   - MANDATORY RULES: Prioritize LIVE_ANALYSIS/APP_NAVIGATION over analytical tools, general advice, or PR recaps when the user wants to open a feature. NEVER ask the user to repeat an exercise they already named. NEVER claim Live Analysis has already started before the screen opens. NEVER invent URLs or raw route paths. For conversational analytical questions like 'How is my Planche progressing?', use PROGRESS_ANALYSIS instead.\n");
         sb.append("   - If the user asks to open Live Analysis without naming an exercise (e.g. 'Đưa tôi đến Live Analysis'), set destination=LIVE_ANALYSIS with is_ambiguous=false and omit exercise so they can choose an exercise on the Live Analysis screen.\n");
         sb.append("12. 'GENERAL_CHAT': Form tips, exercise breakdowns, mobility advice, or motivation.\n");
         sb.append("   - Provide structured, rich Markdown responses (headers, bold, bullet points).\n");
@@ -1386,8 +1459,11 @@ public class AiAssistantServiceImpl implements AiAssistantService {
             return new WorkoutIntentClassification("EXERCISE_RECOMMENDATION",
                     TOOL_RECOMMEND_EXERCISES, true, null, day, exerciseName, false, false, true);
         }
-        if ("WORKOUT_CONSULTATION".equals(intent)) {
-            return new WorkoutIntentClassification("WORKOUT_CONSULTATION",
+        if ("WORKOUT_CONSULTATION".equals(intent) || "WORKOUT_PLAN_AUDIT".equals(intent)) {
+            if (!isAuthorizedForWorkoutConsultationOrAudit(userMessage, priorHistory)) {
+                return null;
+            }
+            return new WorkoutIntentClassification(intent,
                     TOOL_CONSULT_WORKOUT_PLAN, true, null, day, exerciseName, false, false, true);
         }
         if ("WORKOUT_PLAN_UPDATE".equals(intent)) {
@@ -1470,8 +1546,11 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                             WorkoutDayOfWeek focusDay = decision.targetDay() != null ? decision.targetDay() : selectedDayOfWeek;
                             AiWorkoutRecommendationService.ConsultationOutcome conOut =
                                     aiWorkoutRecommendationService.consultWorkoutPlan(userId, userContent, focusDay, isVn);
+                            String resolvedIntent = "WORKOUT_PLAN_AUDIT".equalsIgnoreCase(decision.intent())
+                                    ? "WORKOUT_PLAN_AUDIT"
+                                    : conOut.intent();
                             yield new UserAiWorkoutToolService.WorkoutToolResult(
-                                    TOOL_CONSULT_WORKOUT_PLAN, true, conOut.intent(), true, conOut.reply(), conOut.metadataJson());
+                                    TOOL_CONSULT_WORKOUT_PLAN, true, resolvedIntent, true, conOut.reply(), conOut.metadataJson());
                         }
                         yield new UserAiWorkoutToolService.WorkoutToolResult(
                                 TOOL_CONSULT_WORKOUT_PLAN, true, "WORKOUT_CONSULTATION", false,
@@ -1773,6 +1852,10 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         if (isExerciseRecommendationRequest(lower)) {
             return new WorkoutIntentClassification("EXERCISE_RECOMMENDATION",
                     TOOL_RECOMMEND_EXERCISES, true, null, weekday, null, false, false, true);
+        }
+        if (isExplicitWorkoutPlanAuditRequest(lower)) {
+            return new WorkoutIntentClassification("WORKOUT_PLAN_AUDIT",
+                    TOOL_CONSULT_WORKOUT_PLAN, true, null, weekday, null, false, false, true);
         }
         if (isWorkoutConsultationRequest(lower)) {
             return new WorkoutIntentClassification("WORKOUT_CONSULTATION",
@@ -2198,6 +2281,7 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         boolean hasConsultationCue = hasExplicitPlanBalance
                 || isTrainingAdequacyQuestion
                 || AiWorkoutRecommendationService.isComprehensiveAuditQuery(lower)
+                || isExplicitWorkoutPlanAuditRequest(lower)
                 || lower.contains("enough recovery")
                 || lower.contains("enough rest") || lower.contains("too high")
                 || lower.contains("too much volume") || lower.contains("overtraining")
@@ -2212,6 +2296,65 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         }
         return (lower.contains("is my ") || lower.contains("are my "))
                 && (lower.contains("enough") || lower.contains("balanced") || lower.contains("too much") || lower.contains("too high"));
+    }
+
+    private boolean isAuthorizedForWorkoutConsultationOrAudit(String userMessage, List<AiMessage> priorHistory) {
+        if (userMessage == null || userMessage.isBlank()) {
+            return false;
+        }
+        String lower = userMessage.toLowerCase(Locale.US).trim();
+        if (isProgressAnalysisQuery(lower) || isRecoveryAnalysisQuery(lower)) {
+            return false;
+        }
+        return isExplicitWorkoutPlanAuditRequest(lower)
+                || isWorkoutConsultationRequest(lower)
+                || isRecentWorkoutConsultationContext(priorHistory);
+    }
+
+    private static boolean isExplicitWorkoutPlanAuditRequest(String lower) {
+        if (lower == null || lower.isBlank()) {
+            return false;
+        }
+        return lower.contains("audit my")
+                || lower.contains("workout plan audit")
+                || lower.contains("training plan audit")
+                || lower.contains("weekly training volume")
+                || lower.contains("weekly volume")
+                || lower.contains("exercise distribution")
+                || lower.contains("muscle groups are overloaded")
+                || lower.contains("which muscle groups")
+                || lower.contains("kiểm tra volume")
+                || lower.contains("volume giáo án")
+                || (lower.contains("evaluate my") && AiWorkoutRecommendationService.mentionsWorkoutProgramNoun(lower))
+                || (lower.contains("audit") && AiWorkoutRecommendationService.mentionsWorkoutProgramNoun(lower));
+    }
+
+    private static boolean isProgressAnalysisQuery(String lower) {
+        if (lower == null || lower.isBlank()) {
+            return false;
+        }
+        return lower.contains("progressing")
+                || lower.contains("how has my")
+                || lower.contains("how is my")
+                || lower.contains("how's my")
+                || lower.contains("improved")
+                || lower.contains("plateau")
+                || lower.contains("đánh giá tiến độ")
+                || lower.contains("tiến độ tập")
+                || lower.contains("tiến bộ thế nào");
+    }
+
+    private static boolean isRecoveryAnalysisQuery(String lower) {
+        if (lower == null || lower.isBlank()) {
+            return false;
+        }
+        return lower.contains("check my recovery")
+                || lower.contains("deload")
+                || lower.contains("recovery status")
+                || lower.contains("soreness")
+                || lower.contains("fatigued")
+                || lower.contains("exhausted")
+                || lower.contains("kiểm tra phục hồi");
     }
 
     private static boolean isRecentWorkoutConsultationContext(List<AiMessage> history) {
@@ -2616,8 +2759,16 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                     .build();
         }
 
-        // 4. Progress Analysis Check
-        if (lower.contains("progress") || lower.contains("plateau") || lower.contains("analyze") || lower.contains("history")) {
+        // 4. Recovery Analysis Check
+        if (isRecoveryAnalysisQuery(lower)) {
+            return GeminiAssistantOutput.builder()
+                    .intent("RECOVERY_ANALYSIS")
+                    .reply("Let's review your recovery status and training readiness.")
+                    .build();
+        }
+
+        // 5. Progress Analysis Check
+        if (isProgressAnalysisQuery(lower) || lower.contains("progress") || lower.contains("plateau") || lower.contains("history")) {
             return GeminiAssistantOutput.builder()
                     .intent("PROGRESS_ANALYSIS")
                     .reply("Analyzing your calisthenics progress and PR history...")
@@ -2780,11 +2931,12 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                 case "LIST_EXERCISES" -> "Exercise Directory";
                 case "COACH_INFO" -> "Coach Profile";
                 case "EXERCISE_RECOMMENDATION" -> "Exercise Recommendations";
-                case "WORKOUT_CONSULTATION" -> "Routine Consultation";
+                case "WORKOUT_CONSULTATION", "WORKOUT_PLAN_AUDIT" -> "Routine Consultation";
                 case "WORKOUT_PLAN", "WORKOUT_PLAN_VIEW", "WORKOUT_DAY_VIEW", "WORKOUT_PLAN_UPDATE", "WORKOUT_PLAN_PREVIEW" -> "Workout Plan Session";
                 case "PROGRESS_ANALYSIS" -> "Progress Analysis";
                 case "PROFILE_UPDATE" -> "Profile Update";
-                case "RECOVERY_CHECK" -> "Recovery Check-In";
+                case "RECOVERY_CHECK", "RECOVERY_ANALYSIS" -> "Recovery Check-In";
+                case "LIVE_ANALYSIS" -> "Live Analysis";
                 case "APP_NAVIGATION" -> "App Navigation";
                 default -> "Calisthenics Coaching";
             };

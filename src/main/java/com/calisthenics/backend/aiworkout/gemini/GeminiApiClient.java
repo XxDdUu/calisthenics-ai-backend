@@ -608,6 +608,7 @@ public class GeminiApiClient {
                         "WORKOUT_DAY_VIEW",
                         "EXERCISE_DETAILS_VIEW",
                         "WORKOUT_PLAN_UPDATE",
+                        "WORKOUT_PLAN_AUDIT",
                         "LIST_EXERCISES",
                         "EXERCISE_RECOMMENDATION",
                         "WORKOUT_CONSULTATION",
@@ -615,7 +616,9 @@ public class GeminiApiClient {
                         "PR_RECORD",
                         "PROGRESS_ANALYSIS",
                         "PROFILE_UPDATE",
+                        "RECOVERY_ANALYSIS",
                         "RECOVERY_CHECK",
+                        "LIVE_ANALYSIS",
                         "APP_NAVIGATION",
                         "GENERAL_CHAT"
                 ),
