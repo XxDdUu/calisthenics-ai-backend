@@ -33,6 +33,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -105,7 +106,7 @@ class AdminProManagementIntegrationTest {
 
         when(minioStorageService.store(any()))
                 .thenAnswer(inv -> UUID.randomUUID() + "_orig.mp4");
-        when(aiServiceClient.scoreVideo(any(byte[].class), any(), any(), anyInt(), any(), anyBoolean()))
+        when(aiServiceClient.scoreVideoFile(any(Path.class), any(), any(), anyInt(), any(), anyBoolean()))
                 .thenReturn(AiVideoScoringResponseDto.builder()
                         .schemaVersion("1.0")
                         .analysisId(UUID.randomUUID().toString())

@@ -163,7 +163,7 @@ class VideoAnalysisServiceTest {
 
         assertEquals("SQUAT", response.getExerciseCode());
         assertEquals("Bodyweight Squat", response.getExerciseName());
-        verify(aiServiceClient).scoreVideo(any(), eq("squat.mp4"), eq("SQUAT"), eq(10), anyString(), eq(true));
+        verify(aiServiceClient).scoreVideoFile(any(), eq("squat.mp4"), eq("SQUAT"), eq(10), anyString(), eq(true));
     }
 
     @Test
@@ -588,7 +588,7 @@ class VideoAnalysisServiceTest {
             }
             return Optional.ofNullable(savedHolder[0]);
         });
-        when(aiServiceClient.scoreVideo(any(), anyString(), anyString(), anyInt(), anyString(), anyBoolean()))
+        when(aiServiceClient.scoreVideoFile(any(), anyString(), anyString(), anyInt(), anyString(), anyBoolean()))
                 .thenAnswer(invocation -> {
                     aiCalled[0] = true;
                     throw new RuntimeException("AI inference timed out");
@@ -629,7 +629,7 @@ class VideoAnalysisServiceTest {
             return entity;
         });
         when(videoAnalysisRepository.findById(100L)).thenAnswer(invocation -> Optional.ofNullable(savedHolder[0]));
-        when(aiServiceClient.scoreVideo(any(), anyString(), anyString(), anyInt(), anyString(), anyBoolean()))
+        when(aiServiceClient.scoreVideoFile(any(), anyString(), anyString(), anyInt(), anyString(), anyBoolean()))
                 .thenReturn(AiVideoScoringResponseDto.builder()
                         .status("FAILED")
                         .errorMessage("Unable to detect pose landmarks")

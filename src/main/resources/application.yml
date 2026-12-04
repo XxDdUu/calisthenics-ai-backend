@@ -70,7 +70,7 @@ app:
   
   ai-service:
     url: ${AI_SERVICE_URL:http://localhost:8000}
-    timeout-seconds: ${AI_SERVICE_TIMEOUT_SECONDS:60}
+    timeout-seconds: ${AI_SERVICE_TIMEOUT_SECONDS:180}
   
   storage:
     location: ${STORAGE_LOCATION:./uploads}

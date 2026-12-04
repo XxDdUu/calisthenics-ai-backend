@@ -17,6 +17,8 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -104,6 +106,16 @@ public class MinioAnalysisMediaStorageService {
                     "Failed to store video in analysis storage.",
                     exception
             );
+        }
+    }
+
+    public void storeFile(Path file, String contentType, String objectName) {
+        try (InputStream in = Files.newInputStream(file)) {
+            storeWithKey(in, Files.size(file), contentType, objectName);
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to read video file for storage", e);
         }
     }
 

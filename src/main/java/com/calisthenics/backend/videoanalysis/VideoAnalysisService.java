@@ -22,11 +22,16 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -173,23 +178,17 @@ public class VideoAnalysisService {
 
         ResolvedExercise resolvedExercise = validateAndResolveExercise(exerciseId, exerciseCode);
 
-        byte[] fileBytes;
-        try {
-            fileBytes = file.getBytes();
-        } catch (IOException e) {
-            log.error("Failed to read video file bytes", e);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to read video file.");
-        }
-
         QuotaEntitlementResponseDto reservedQuota = null;
         if (videoAnalysisQuotaService != null) {
             reservedQuota = videoAnalysisQuotaService.reserveVideoAnalysisQuota(userId);
         }
 
         String originalVideoKey = null;
+        Path tempVideoFile = null;
         VideoAnalysis savedAnalysis;
         try {
             originalVideoKey = minioStorageService.store(file);
+            tempVideoFile = copyMultipartToTempFile(file);
 
             VideoAnalysis analysis = VideoAnalysis.builder()
                     .user(user)
@@ -203,6 +202,7 @@ public class VideoAnalysisService {
 
             savedAnalysis = videoAnalysisRepository.save(analysis);
         } catch (DataIntegrityViolationException ex) {
+            deleteTempFileSafely(tempVideoFile);
             releaseReservedQuotaSafely(userId, reservedQuota);
             deleteMinioObjectSafely(originalVideoKey);
             if (normalizedIdempotencyKey != null) {
@@ -214,6 +214,7 @@ public class VideoAnalysisService {
             }
             throw ex;
         } catch (RuntimeException ex) {
+            deleteTempFileSafely(tempVideoFile);
             releaseReservedQuotaSafely(userId, reservedQuota);
             deleteMinioObjectSafely(originalVideoKey);
             throw ex;
@@ -223,20 +224,35 @@ public class VideoAnalysisService {
         String filename = file.getOriginalFilename();
         Long analysisId = savedAnalysis.getId();
         String code = resolvedExercise.code();
-        Runnable dispatchTask = () -> taskExecutor.execute(() -> processAnalysisAsync(
-                analysisId,
-                fileBytes,
-                filename,
-                code,
-                uuidStr,
-                sideView
-        ));
+        final Path asyncVideoFile = tempVideoFile;
+        Runnable dispatchTask = () -> {
+            try {
+                taskExecutor.execute(() -> processAnalysisAsync(
+                        analysisId,
+                        asyncVideoFile,
+                        filename,
+                        code,
+                        uuidStr,
+                        sideView
+                ));
+            } catch (RuntimeException ex) {
+                deleteTempFileSafely(asyncVideoFile);
+                throw ex;
+            }
+        };
         if (TransactionSynchronizationManager.isSynchronizationActive()
                 && TransactionSynchronizationManager.isActualTransactionActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
                     dispatchTask.run();
+                }
+
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != TransactionSynchronization.STATUS_COMMITTED) {
+                        deleteTempFileSafely(asyncVideoFile);
+                    }
                 }
             });
         } else {
@@ -246,6 +262,33 @@ public class VideoAnalysisService {
         VideoAnalysisResponseDto response = mapToResponse(savedAnalysis);
         response.setQuota(reservedQuota);
         return response;
+    }
+
+    public void processAnalysisAsync(
+            Long analysisId,
+            Path videoFile,
+            String filename,
+            String exerciseCode,
+            String uuidStr,
+            boolean sideView
+    ) {
+        log.info("Starting streaming async video scoring for analysisId={} exercise={} sideView={}", analysisId, exerciseCode, sideView);
+        try {
+            updateStatus(analysisId, "PROCESSING", null);
+            AiVideoScoringResponseDto aiResult = aiServiceClient.scoreVideoFile(
+                    videoFile,
+                    filename,
+                    exerciseCode,
+                    10,
+                    uuidStr,
+                    sideView
+            );
+            handleScoringOutcome(analysisId, aiResult, uuidStr, true);
+        } catch (Throwable t) {
+            handleAsyncProcessingThrowable(analysisId, t);
+        } finally {
+            deleteTempFileSafely(videoFile);
+        }
     }
 
     public void processAnalysisAsync(Long analysisId, byte[] videoBytes, String filename, String exerciseCode, String uuidStr) {
@@ -263,7 +306,6 @@ public class VideoAnalysisService {
         log.info("Starting async video scoring for analysisId={} exercise={} sideView={}", analysisId, exerciseCode, sideView);
         try {
             updateStatus(analysisId, "PROCESSING", null);
-
             AiVideoScoringResponseDto aiResult = aiServiceClient.scoreVideo(
                     videoBytes,
                     filename,
@@ -272,38 +314,98 @@ public class VideoAnalysisService {
                     uuidStr,
                     sideView
             );
+            handleScoringOutcome(analysisId, aiResult, uuidStr, false);
+        } catch (Throwable t) {
+            handleAsyncProcessingThrowable(analysisId, t);
+        }
+    }
 
-            if (aiResult == null) {
-                updateStatus(analysisId, "FAILED", "AI service returned null response.");
-                return;
+    private void handleScoringOutcome(
+            Long analysisId,
+            AiVideoScoringResponseDto aiResult,
+            String uuidStr,
+            boolean streamAnnotatedToFile
+    ) {
+        if (aiResult == null) {
+            updateStatus(analysisId, "FAILED", "AI service returned null response.");
+            return;
+        }
+
+        String aiStatus = aiResult.getStatus() != null ? aiResult.getStatus().trim().toUpperCase(Locale.ROOT) : "";
+        if (FAILURE_STATUSES.contains(aiStatus)) {
+            recordFailureResult(analysisId, aiStatus, aiResult);
+            return;
+        }
+
+        String annotatedKey = uuidStr + "_annot.mp4";
+        boolean annotatedStored = false;
+        if (streamAnnotatedToFile) {
+            Path tempAnnotated = null;
+            try {
+                tempAnnotated = Files.createTempFile("analysis_annot_", ".mp4");
+                if (aiServiceClient.downloadAnnotatedVideoToFile(uuidStr, tempAnnotated)) {
+                    minioStorageService.storeFile(tempAnnotated, "video/mp4", annotatedKey);
+                    annotatedStored = true;
+                }
+            } catch (IOException e) {
+                log.warn("Failed preparing temp file for annotated video analysisId={}", analysisId, e);
+            } finally {
+                deleteTempFileSafely(tempAnnotated);
             }
-
-            String aiStatus = aiResult.getStatus() != null ? aiResult.getStatus().trim().toUpperCase(Locale.ROOT) : "";
-            if (FAILURE_STATUSES.contains(aiStatus)) {
-                recordFailureResult(analysisId, aiStatus, aiResult);
-                return;
-            }
-
-            String annotatedKey = uuidStr + "_annot.mp4";
+        } else {
             byte[] annotatedBytes = aiServiceClient.downloadAnnotatedVideo(uuidStr);
             if (annotatedBytes != null && annotatedBytes.length > 0) {
                 minioStorageService.storeBytes(annotatedBytes, "video/mp4", annotatedKey);
-            } else {
-                annotatedKey = null;
-                log.warn("Annotated video was not retrieved from AI service for analysisId={}", analysisId);
+                annotatedStored = true;
             }
+        }
 
-            completeAnalysis(analysisId, aiResult, annotatedKey);
+        if (!annotatedStored) {
+            annotatedKey = null;
+            log.warn("Annotated video was not retrieved from AI service for analysisId={}", analysisId);
+        }
 
-        } catch (Throwable t) {
-            log.error("Error during async video analysis processing for id={}", analysisId, t);
-            String msg = (t.getMessage() != null && !t.getMessage().isBlank())
-                    ? t.getMessage()
-                    : (t.getClass().getSimpleName() + ": Unexpected analysis failure");
-            persistFailureStatusSafely(analysisId, msg);
-            if (t instanceof VirtualMachineError err) {
-                throw err;
+        completeAnalysis(analysisId, aiResult, annotatedKey);
+    }
+
+    private void handleAsyncProcessingThrowable(Long analysisId, Throwable t) {
+        log.error("Error during async video analysis processing for id={}", analysisId, t);
+        String msg = (t.getMessage() != null && !t.getMessage().isBlank())
+                ? t.getMessage()
+                : (t.getClass().getSimpleName() + ": Unexpected analysis failure");
+        persistFailureStatusSafely(analysisId, msg);
+        if (t instanceof VirtualMachineError err) {
+            throw err;
+        }
+    }
+
+    private Path copyMultipartToTempFile(MultipartFile file) {
+        String ext = StringUtils.getFilenameExtension(file.getOriginalFilename());
+        String suffix = ext != null && ext.matches("[A-Za-z0-9]{1,10}")
+                ? "." + ext.toLowerCase(Locale.ROOT)
+                : ".mp4";
+        Path tempFile = null;
+        try {
+            tempFile = Files.createTempFile("analysis_upload_", suffix);
+            try (InputStream in = file.getInputStream()) {
+                Files.copy(in, tempFile, StandardCopyOption.REPLACE_EXISTING);
             }
+            return tempFile;
+        } catch (IOException e) {
+            deleteTempFileSafely(tempFile);
+            log.error("Failed to stage uploaded video to temp file", e);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to stage uploaded video.");
+        }
+    }
+
+    private void deleteTempFileSafely(Path tempFile) {
+        if (tempFile == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(tempFile);
+        } catch (IOException ex) {
+            log.debug("Failed to delete temporary analysis file {}", tempFile, ex);
         }
     }
 

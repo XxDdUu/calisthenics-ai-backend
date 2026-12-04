@@ -35,6 +35,8 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import java.io.ByteArrayInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -159,10 +161,14 @@ class VideoAnalysisQuotaAndLifecycleQaTest {
 
         when(minioStorageService.store(any()))
                 .thenAnswer(inv -> UUID.randomUUID() + "_orig.mp4");
-        when(aiServiceClient.scoreVideo(any(byte[].class), any(), any(), anyInt(), any(), anyBoolean()))
+        when(aiServiceClient.scoreVideoFile(any(Path.class), any(), any(), anyInt(), any(), anyBoolean()))
                 .thenReturn(buildCompletedAiResult());
-        when(aiServiceClient.downloadAnnotatedVideo(any()))
-                .thenReturn("annotated-mp4".getBytes());
+        when(aiServiceClient.downloadAnnotatedVideoToFile(any(), any(Path.class)))
+                .thenAnswer(inv -> {
+                    Path destination = inv.getArgument(1);
+                    Files.write(destination, "annotated-mp4".getBytes());
+                    return true;
+                });
 
         ObjectNode liveOk = objectMapper.createObjectNode();
         liveOk.put("status", "VALID");
@@ -513,7 +519,7 @@ class VideoAnalysisQuotaAndLifecycleQaTest {
                 .errorMessage("Corrupt MP4 container stream")
                 .feedback(List.of("Corrupt MP4 container stream"))
                 .build();
-        when(aiServiceClient.scoreVideo(any(byte[].class), any(), any(), anyInt(), any(), anyBoolean()))
+        when(aiServiceClient.scoreVideoFile(any(Path.class), any(), any(), anyInt(), any(), anyBoolean()))
                 .thenReturn(failedDto);
 
         MvcResult res1 = mockMvc.perform(multipart("/api/v1/video-analysis")
@@ -534,7 +540,7 @@ class VideoAnalysisQuotaAndLifecycleQaTest {
                 .andExpect(jsonPath("$.errorMessage").value("Corrupt MP4 container stream"));
 
         // 2. AI service throws runtime exception
-        when(aiServiceClient.scoreVideo(any(byte[].class), any(), any(), anyInt(), any(), anyBoolean()))
+        when(aiServiceClient.scoreVideoFile(any(Path.class), any(), any(), anyInt(), any(), anyBoolean()))
                 .thenThrow(new RuntimeException("AI Pose Analysis service unavailable"));
 
         MvcResult res2 = mockMvc.perform(multipart("/api/v1/video-analysis")
