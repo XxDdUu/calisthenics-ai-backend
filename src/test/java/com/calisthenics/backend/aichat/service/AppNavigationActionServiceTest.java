@@ -116,6 +116,8 @@ class AppNavigationActionServiceTest {
         assertDestination("Show my workout history.", false, "WORKOUT_HISTORY");
         assertDestination("Open my recovery dashboard.", false, "RECOVERY_DASHBOARD");
         assertDestination("I want to create a new workout.", false, "WORKOUT_PLANNER");
+        assertDestination("Open workout planner.", false, "WORKOUT_PLANNER");
+        assertThat(service.tryDeterministicNavigation("Create a new workout plan.", false)).isEmpty();
         assertDestination("Show my progress.", false, "PROGRESS_DASHBOARD");
         assertDestination("I want to discover coaches.", false, "DISCOVER_COACHES");
         assertDestination("Open my profile.", false, "PROFILE");
