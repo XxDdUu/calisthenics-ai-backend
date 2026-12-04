@@ -575,7 +575,8 @@ public class AiAssistantServiceImpl implements AiAssistantService {
             }
             actionMetadataJson = profileResult.metadataJson;
         } else if (("RECOVERY_CHECK".equalsIgnoreCase(detectedIntent) || "RECOVERY_ANALYSIS".equalsIgnoreCase(detectedIntent))
-                && recoveryChatHandler != null) {
+                && recoveryChatHandler != null
+                && geminiResponded) {
             selectedHandler = "RecoveryAnalysisHandler";
             selectedTool = "assess_recovery";
             RecoveryChatHandler.RecoveryChatResult recoveryResult = recoveryChatHandler.handle(
@@ -584,9 +585,6 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                 replyContent = recoveryResult.reply();
             }
             actionMetadataJson = recoveryResult.metadataJson();
-            if ("RECOVERY_ANALYSIS".equalsIgnoreCase(detectedIntent) || isRecoveryAnalysisQuery(userContent.toLowerCase(Locale.US))) {
-                detectedIntent = "RECOVERY_ANALYSIS";
-            }
         } else if ((AppNavigationActionService.INTENT_APP_NAVIGATION.equalsIgnoreCase(detectedIntent)
                 || AppNavigationActionService.INTENT_LIVE_ANALYSIS.equalsIgnoreCase(detectedIntent))
                 && appNavigationActionService != null) {

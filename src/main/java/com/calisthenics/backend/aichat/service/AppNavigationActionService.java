@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Resolves natural-language app navigation requests into validated, registry-backed
@@ -40,6 +41,9 @@ public class AppNavigationActionService {
     public static final String DEST_DISCOVER_COACHES = "DISCOVER_COACHES";
     public static final String DEST_PROFILE = "PROFILE";
     public static final String DEST_AI_COACH = "AI_COACH";
+
+    private static final Pattern EXPLICIT_WORKOUT_PLAN_PATTERN =
+            Pattern.compile("\\b(?:workout|training)\\s+plan\\b");
 
     public static final Set<String> REGISTERED_DESTINATIONS = Set.of(
             DEST_LIVE_ANALYSIS,
@@ -182,13 +186,14 @@ public class AppNavigationActionService {
         }
 
         // 10. Workout Planner (explicit new workout / planner navigation requests)
-        if (containsAny(lower,
+        if (!EXPLICIT_WORKOUT_PLAN_PATTERN.matcher(lower).find()
+                && (containsAny(lower,
                 "create a new workout", "open workout planner", "workout planner",
                 "tạo buổi tập mới", "tạo lịch tập mới", "mở trình tạo lịch tập")
                 || (containsAny(lower, "create a ", "tạo ")
                 && containsAny(lower, "workout", "buổi tập")
                 && (difficulty != null || exercise != null)
-                && !containsAny(lower, "split", "days", "week", "tuần"))) {
+                && !containsAny(lower, "split", "days", "week", "tuần")))) {
             return Optional.of(buildOutput(DEST_WORKOUT_PLANNER, exercise, difficulty, false));
         }
 
