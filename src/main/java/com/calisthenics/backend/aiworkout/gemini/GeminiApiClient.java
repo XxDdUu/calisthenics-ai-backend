@@ -615,6 +615,7 @@ public class GeminiApiClient {
                         "PR_RECORD",
                         "PROGRESS_ANALYSIS",
                         "PROFILE_UPDATE",
+                        "RECOVERY_CHECK",
                         "GENERAL_CHAT"
                 ),
                 "description", "Detected user intent"
@@ -627,6 +628,22 @@ public class GeminiApiClient {
         rootProperties.put("workout_plan_action", planSchema);
         rootProperties.put("progress_analysis_action", progressSchema);
         rootProperties.put("profile_update_action", profileSchema);
+
+        Map<String, Object> recoveryProperties = new LinkedHashMap<>();
+        recoveryProperties.put("energy", Map.of("type", "INTEGER", "description", "1-5 only if the user stated energy level, else omit"));
+        recoveryProperties.put("fatigue", Map.of("type", "INTEGER", "description", "1-5 only if the user stated tiredness/fatigue, else omit"));
+        recoveryProperties.put("sleep_hours", Map.of("type", "NUMBER", "description", "Hours slept only if stated, else omit"));
+        recoveryProperties.put("sleep_quality", Map.of("type", "INTEGER", "description", "1-5 only if stated, else omit"));
+        recoveryProperties.put("soreness", Map.of("type", "INTEGER", "description", "1-5 muscle soreness only if stated, else omit"));
+        recoveryProperties.put("motivation", Map.of("type", "INTEGER", "description", "1-5 only if stated, else omit"));
+        recoveryProperties.put("pain_level", Map.of("type", "INTEGER", "description", "0-10 only if the user gave a pain number, else omit"));
+        recoveryProperties.put("pain_area", Map.of("type", "STRING", "description", "Body area of pain if mentioned"));
+        recoveryProperties.put("pain_mentioned", Map.of("type", "BOOLEAN", "description", "True if the user mentions pain or injury"));
+        recoveryProperties.put("persistent", Map.of("type", "BOOLEAN", "description", "True if symptoms lasted several days"));
+        Map<String, Object> recoverySchema = new LinkedHashMap<>();
+        recoverySchema.put("type", "OBJECT");
+        recoverySchema.put("properties", recoveryProperties);
+        rootProperties.put("recovery_action", recoverySchema);
 
         Map<String, Object> rootSchema = new LinkedHashMap<>();
         rootSchema.put("type", "OBJECT");

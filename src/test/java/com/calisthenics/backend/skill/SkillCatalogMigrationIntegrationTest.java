@@ -67,6 +67,7 @@ class SkillCatalogMigrationIntegrationTest {
                 .locations("classpath:db/migration")
                 .baselineOnMigrate(true)
                 .baselineVersion("57")
+                .target("59")
                 .load();
         upToV59.migrate();
 

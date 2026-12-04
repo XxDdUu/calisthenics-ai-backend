@@ -36,6 +36,8 @@ import com.calisthenics.backend.profile.entity.ClientProfile;
 import com.calisthenics.backend.profile.entity.CoachProfile;
 import com.calisthenics.backend.profile.repository.ClientProfileRepository;
 import com.calisthenics.backend.profile.repository.CoachProfileRepository;
+import com.calisthenics.backend.recovery.ai.RecoveryChatHandler;
+import com.calisthenics.backend.recovery.ai.RecoveryContextService;
 import com.calisthenics.backend.user.Gender;
 import com.calisthenics.backend.user.User;
 import com.calisthenics.backend.user.UserRepository;
@@ -94,6 +96,12 @@ public class AiAssistantServiceImpl implements AiAssistantService {
 
     @Autowired(required = false)
     private com.calisthenics.backend.exercisetree.service.ExerciseTreeService exerciseTreeService;
+
+    @Autowired(required = false)
+    private RecoveryContextService recoveryContextService;
+
+    @Autowired(required = false)
+    private RecoveryChatHandler recoveryChatHandler;
 
     private static final Pattern EXERCISE_ID_TAG_PATTERN =
             Pattern.compile("\\[exerciseId=(\\d+)]", Pattern.CASE_INSENSITIVE);
@@ -439,6 +447,12 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         String systemPrompt = buildSystemPrompt(
                 user, clientProfileOpt.orElse(null), latestWeight, recentPrs, recentSessions,
                 activePlanContext.orElse(null), athleteSnapshot);
+        if (recoveryContextService != null) {
+            String recoveryContext = recoveryContextService.formatContextForPrompt(userId);
+            if (recoveryContext != null && !recoveryContext.isBlank()) {
+                systemPrompt = systemPrompt + recoveryContext;
+            }
+        }
         Long focusedExerciseId = resolveFocusedExerciseId(request.getExerciseId(), userContent);
         if (focusedExerciseId != null && exerciseTreeService != null) {
             Optional<String> treeContext = exerciseTreeService.buildAiProgressionContextForExercise(focusedExerciseId);
@@ -459,7 +473,8 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         }
 
         // 5. Rule-Based Fallback if Gemini is offline or skipped for deterministic safety
-        if (assistantOutput == null || assistantOutput.getIntent() == null) {
+        boolean geminiResponded = (assistantOutput != null && assistantOutput.getIntent() != null);
+        if (!geminiResponded) {
             assistantOutput = fallbackIntentEngine(userContent, recentPrs, fullPriorHistory);
         }
 
@@ -516,6 +531,13 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                 replyContent = profileResult.replyOverride;
             }
             actionMetadataJson = profileResult.metadataJson;
+        } else if ("RECOVERY_CHECK".equalsIgnoreCase(detectedIntent) && geminiResponded && recoveryChatHandler != null) {
+            RecoveryChatHandler.RecoveryChatResult recoveryResult = recoveryChatHandler.handle(
+                    userId, userContent, assistantOutput.getRecoveryAction(), isVn);
+            if (recoveryResult.reply() != null && !recoveryResult.reply().isBlank()) {
+                replyContent = recoveryResult.reply();
+            }
+            actionMetadataJson = recoveryResult.metadataJson();
         }
 
         if (replyContent == null || replyContent.isBlank()) {
@@ -640,7 +662,10 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         sb.append("   - Supported editable fields: display_name, full_name, bio, height_cm, weight_kg, experience_level, training_experience, primary_goals, training_interests, preferred_frequency, coaching_language, gender.\n");
         sb.append("   - If unambiguous and has specific field and value, set 'is_ambiguous=false' and populate 'profile_update_action'.\n");
         sb.append("   - If ambiguous or missing specific values (e.g. 'update my profile' without specifying what), set 'is_ambiguous=true' and ask what they want to change in 'clarification_question'.\n");
-        sb.append("10. 'GENERAL_CHAT': Form tips, exercise breakdowns, mobility advice, recovery, or motivation.\n");
+        sb.append("10. 'RECOVERY_CHECK' (READ-ONLY PLAN; RECOVERY CHECK-IN): The user mentions fatigue, exhaustion, poor sleep, low energy, heavy muscle soreness, low motivation, pain/injury, feeling run down, or asks whether they should rest or deload (e.g., 'I've been feeling quite exhausted these past few days', 'My shoulder hurts during dips', 'Should I deload?', 'Mấy hôm nay tôi thấy rất mệt và mất ngủ').\n");
+        sb.append("   - Populate 'recovery_action' ONLY with fields the user explicitly stated; NEVER invent or default unstated values.\n");
+        sb.append("   - NEVER modify any workout plan, NEVER diagnose injuries, and NEVER claim to monitor in the background.\n");
+        sb.append("11. 'GENERAL_CHAT': Form tips, exercise breakdowns, mobility advice, or motivation.\n");
         sb.append("   - Provide structured, rich Markdown responses (headers, bold, bullet points).\n");
         return sb.toString();
     }
@@ -2728,6 +2753,7 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                 case "WORKOUT_PLAN", "WORKOUT_PLAN_VIEW", "WORKOUT_DAY_VIEW", "WORKOUT_PLAN_UPDATE", "WORKOUT_PLAN_PREVIEW" -> "Workout Plan Session";
                 case "PROGRESS_ANALYSIS" -> "Progress Analysis";
                 case "PROFILE_UPDATE" -> "Profile Update";
+                case "RECOVERY_CHECK" -> "Recovery Check-In";
                 default -> "Calisthenics Coaching";
             };
         }

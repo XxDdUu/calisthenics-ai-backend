@@ -78,6 +78,7 @@ class MuscleTaxonomyMigrationIntegrationTest {
                 .locations("classpath:db/migration")
                 .baselineOnMigrate(true)
                 .baselineVersion("57")
+                .target("58")
                 .load();
         var migrateResult = flyway.migrate();
 

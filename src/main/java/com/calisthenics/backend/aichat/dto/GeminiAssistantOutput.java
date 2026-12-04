@@ -15,7 +15,7 @@ import java.math.BigDecimal;
 public class GeminiAssistantOutput {
 
     /**
-     * Detected intent: "WORKOUT_PLAN", "PR_RECORD", "PROGRESS_ANALYSIS", or "GENERAL_CHAT"
+     * Detected intent: "WORKOUT_PLAN", "PR_RECORD", "PROGRESS_ANALYSIS", "RECOVERY_CHECK", or "GENERAL_CHAT"
      */
     private String intent;
 
@@ -47,6 +47,48 @@ public class GeminiAssistantOutput {
      */
     @JsonProperty("profile_update_action")
     private ProfileUpdateAction profileUpdateAction;
+
+    /**
+     * Recovery signals the user actually stated (intent RECOVERY_CHECK). Untrusted: validated and clamped server-side.
+     */
+    @JsonProperty("recovery_action")
+    private RecoveryAction recoveryAction;
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class RecoveryAction {
+        @JsonProperty("energy")
+        private Integer energy;
+
+        @JsonProperty("fatigue")
+        private Integer fatigue;
+
+        @JsonProperty("sleep_hours")
+        private Double sleepHours;
+
+        @JsonProperty("sleep_quality")
+        private Integer sleepQuality;
+
+        @JsonProperty("soreness")
+        private Integer soreness;
+
+        @JsonProperty("motivation")
+        private Integer motivation;
+
+        @JsonProperty("pain_level")
+        private Integer painLevel;
+
+        @JsonProperty("pain_area")
+        private String painArea;
+
+        @JsonProperty("pain_mentioned")
+        private Boolean painMentioned;
+
+        @JsonProperty("persistent")
+        private Boolean persistent;
+    }
 
     @Data
     @Builder
