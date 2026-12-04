@@ -181,14 +181,14 @@ public class AppNavigationActionService {
             return Optional.of(buildOutput(DEST_AI_COACH, null, null, false));
         }
 
-        // 10. Workout Planner (explicit new workout / planner navigation requests)
-        if (containsAny(lower,
-                "create a new workout", "open workout planner", "workout planner",
-                "tạo buổi tập mới", "tạo lịch tập mới", "mở trình tạo lịch tập")
-                || (containsAny(lower, "create a ", "tạo ")
-                && containsAny(lower, "workout", "buổi tập")
-                && (difficulty != null || exercise != null)
-                && !containsAny(lower, "split", "days", "week", "tuần"))) {
+        // 10. Workout Planner (explicit new workout / planner navigation requests; never hijack "Create a new workout plan")
+        boolean mentionsPlanOrSplit = containsAny(lower, "workout plan", "training plan", "plan", "split", "routine", "schedule", "days", "week", "tuần");
+        if (containsAny(lower, "open workout planner", "workout planner", "mở trình tạo lịch tập")
+                || (!mentionsPlanOrSplit && containsAny(lower,
+                        "create a new workout", "tạo buổi tập mới", "tạo lịch tập mới"))
+                || (!mentionsPlanOrSplit && containsAny(lower, "create a ", "tạo ")
+                        && containsAny(lower, "workout", "buổi tập")
+                        && (difficulty != null || exercise != null))) {
             return Optional.of(buildOutput(DEST_WORKOUT_PLANNER, exercise, difficulty, false));
         }
 

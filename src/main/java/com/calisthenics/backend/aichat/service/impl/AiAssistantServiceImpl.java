@@ -574,18 +574,18 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                 replyContent = profileResult.replyOverride;
             }
             actionMetadataJson = profileResult.metadataJson;
-        } else if (("RECOVERY_CHECK".equalsIgnoreCase(detectedIntent) || "RECOVERY_ANALYSIS".equalsIgnoreCase(detectedIntent))
+        } else if ((("RECOVERY_CHECK".equalsIgnoreCase(detectedIntent) && geminiResponded)
+                || "RECOVERY_ANALYSIS".equalsIgnoreCase(detectedIntent))
                 && recoveryChatHandler != null) {
             selectedHandler = "RecoveryAnalysisHandler";
             selectedTool = "assess_recovery";
             RecoveryChatHandler.RecoveryChatResult recoveryResult = recoveryChatHandler.handle(
                     userId, userContent, assistantOutput.getRecoveryAction(), isVn);
-            if (recoveryResult.reply() != null && !recoveryResult.reply().isBlank()) {
-                replyContent = recoveryResult.reply();
-            }
-            actionMetadataJson = recoveryResult.metadataJson();
-            if ("RECOVERY_ANALYSIS".equalsIgnoreCase(detectedIntent) || isRecoveryAnalysisQuery(userContent.toLowerCase(Locale.US))) {
-                detectedIntent = "RECOVERY_ANALYSIS";
+            if (recoveryResult != null) {
+                if (recoveryResult.reply() != null && !recoveryResult.reply().isBlank()) {
+                    replyContent = recoveryResult.reply();
+                }
+                actionMetadataJson = recoveryResult.metadataJson();
             }
         } else if ((AppNavigationActionService.INTENT_APP_NAVIGATION.equalsIgnoreCase(detectedIntent)
                 || AppNavigationActionService.INTENT_LIVE_ANALYSIS.equalsIgnoreCase(detectedIntent))
@@ -2351,9 +2351,6 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         return lower.contains("check my recovery")
                 || lower.contains("deload")
                 || lower.contains("recovery status")
-                || lower.contains("soreness")
-                || lower.contains("fatigued")
-                || lower.contains("exhausted")
                 || lower.contains("kiểm tra phục hồi");
     }
 
