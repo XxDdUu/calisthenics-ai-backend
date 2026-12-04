@@ -120,14 +120,14 @@ public class GoogleAuthControllerTest {
     }
 
     @Test
-    void authenticateWithGoogle_ExistingPasswordAccount_RejectsWithConflict409() throws Exception {
+    void authenticateWithGoogle_ExistingPasswordAccount_LinksAutomaticallyAndPreservesUser() throws Exception {
         User existingPasswordUser = User.builder()
                 .email("passworduser@example.com")
                 .passwordHash(passwordEncoder.encode("secretPassword123"))
                 .fullName("Password Athlete")
                 .role(Role.ROLE_USER)
                 .build();
-        userRepository.save(existingPasswordUser);
+        existingPasswordUser = userRepository.save(existingPasswordUser);
 
         GoogleUserInfo googleUser = GoogleUserInfo.builder()
                 .sub("google-sub-3003")
@@ -135,20 +135,22 @@ public class GoogleAuthControllerTest {
                 .name("Google Profile Athlete")
                 .build();
 
-        when(googleTokenVerifier.verifyToken("token-conflict-pwd")).thenReturn(googleUser);
+        when(googleTokenVerifier.verifyToken("token-auto-link-pwd")).thenReturn(googleUser);
 
         GoogleAuthRequest request = GoogleAuthRequest.builder()
-                .idToken("token-conflict-pwd")
+                .idToken("token-auto-link-pwd")
                 .build();
 
         mockMvc.perform(post("/api/v1/auth/google")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isConflict());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                .andExpect(jsonPath("$.userId").value(existingPasswordUser.getId()));
 
-        // Ensure accounts were not automatically linked
         User afterAttempt = userRepository.findByEmail("passworduser@example.com").orElseThrow();
-        assertThat(afterAttempt.getGoogleId()).isNull();
+        assertThat(afterAttempt.getGoogleId()).isEqualTo("google-sub-3003");
+        assertThat(afterAttempt.getPasswordHash()).isNotBlank();
     }
 
     @Test

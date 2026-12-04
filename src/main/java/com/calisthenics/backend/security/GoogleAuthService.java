@@ -47,15 +47,6 @@ public class GoogleAuthService {
             if (userByEmail.isPresent()) {
                 User existingUser = userByEmail.get();
 
-                // Do not automatically link if account was registered with password
-                if (existingUser.getPasswordHash() != null && !existingUser.getPasswordHash().isBlank()) {
-                    log.warn("Google authentication rejected: email {} already registered with password", email);
-                    throw new ResponseStatusException(
-                            HttpStatus.CONFLICT,
-                            "An account with this email already exists with password authentication. Please sign in using your password."
-                    );
-                }
-
                 if (existingUser.getGoogleId() != null && !existingUser.getGoogleId().equals(googleId)) {
                     log.warn("Google authentication rejected: email {} already linked to another Google account", email);
                     throw new ResponseStatusException(
@@ -64,7 +55,7 @@ public class GoogleAuthService {
                     );
                 }
 
-                // If existing account without password (e.g. Firebase), link googleId
+                // Link verified Google identity to existing account (preserving password & existing data)
                 existingUser.setGoogleId(googleId);
                 if (existingUser.getAvatarUrl() == null && googleUser.getPicture() != null) {
                     existingUser.setAvatarUrl(googleUser.getPicture());

@@ -200,15 +200,6 @@ public class FirebaseAuthService {
         if (emailUserOpt.isPresent()) {
             User existingUser = emailUserOpt.get();
 
-            if (StringUtils.hasText(existingUser.getPasswordHash())) {
-                log.warn("Firebase authentication rejected: email {} already registered with password", email);
-                throw new FirebaseAuthenticationException(
-                        "ACCOUNT_EXISTS_WITH_PASSWORD",
-                        "An account with this email already exists with password authentication. Please sign in using your password.",
-                        HttpStatus.CONFLICT
-                );
-            }
-
             if (StringUtils.hasText(existingUser.getFirebaseUid())
                     && !existingUser.getFirebaseUid().equals(firebaseUid)) {
                 log.warn("Firebase authentication rejected: email {} already linked to another Firebase UID", email);
@@ -230,16 +221,27 @@ public class FirebaseAuthService {
                 );
             }
 
+            if (StringUtils.hasText(tokenGoogleId)) {
+                userRepository.findByGoogleId(tokenGoogleId)
+                        .filter(other -> !other.getId().equals(existingUser.getId()))
+                        .ifPresent(other -> {
+                            throw new FirebaseAuthenticationException(
+                                    "GOOGLE_ACCOUNT_CONFLICT",
+                                    "This Google account is already linked to another user.",
+                                    HttpStatus.CONFLICT
+                            );
+                        });
+            }
+
             existingUser.setFirebaseUid(firebaseUid);
-            if (!StringUtils.hasText(existingUser.getGoogleId()) && StringUtils.hasText(tokenGoogleId)
-                    && !userRepository.existsByGoogleId(tokenGoogleId)) {
+            if (!StringUtils.hasText(existingUser.getGoogleId()) && StringUtils.hasText(tokenGoogleId)) {
                 existingUser.setGoogleId(tokenGoogleId);
             }
             if (!StringUtils.hasText(existingUser.getAvatarUrl()) && StringUtils.hasText(picture)) {
                 existingUser.setAvatarUrl(picture);
             }
             User saved = userRepository.save(existingUser);
-            log.info("Linked Firebase identity to existing passwordless account: id={}, email={}",
+            log.info("Linked verified Firebase/Google identity to existing account: id={}, email={}",
                     saved.getId(), saved.getEmail());
             return saved;
         }
@@ -248,13 +250,6 @@ public class FirebaseAuthService {
             Optional<User> googleUserOpt = userRepository.findByGoogleId(tokenGoogleId);
             if (googleUserOpt.isPresent()) {
                 User existingGoogleUser = googleUserOpt.get();
-                if (StringUtils.hasText(existingGoogleUser.getPasswordHash())) {
-                    throw new FirebaseAuthenticationException(
-                            "ACCOUNT_EXISTS_WITH_PASSWORD",
-                            "An account with this email already exists with password authentication. Please sign in using your password.",
-                            HttpStatus.CONFLICT
-                    );
-                }
                 if (StringUtils.hasText(existingGoogleUser.getFirebaseUid())
                         && !existingGoogleUser.getFirebaseUid().equals(firebaseUid)) {
                     throw new FirebaseAuthenticationException(

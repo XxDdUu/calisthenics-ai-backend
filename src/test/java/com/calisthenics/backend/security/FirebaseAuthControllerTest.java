@@ -184,35 +184,49 @@ public class FirebaseAuthControllerTest {
     }
 
     @Test
-    void authenticateWithFirebase_ExistingPasswordAccount_ReturnsConflict409() throws Exception {
+    void authenticateWithFirebase_ExistingPasswordAccount_LinksGoogleAutomaticallyWithoutPasswordPrompt() throws Exception {
         User passwordUser = User.builder()
                 .email("pwduser@example.com")
                 .passwordHash(passwordEncoder.encode("Secret123!"))
                 .fullName("Password User")
                 .role(Role.ROLE_USER)
+                .gender(Gender.FEMALE)
+                .onboardingStatus(OnboardingStatus.DISMISSED)
+                .membershipTier(MembershipTier.PRO)
                 .build();
-        userRepository.save(passwordUser);
+        passwordUser = userRepository.save(passwordUser);
+        long originalUserId = passwordUser.getId();
+        long initialUserCount = userRepository.count();
 
         FirebaseUserInfo firebaseUser = FirebaseUserInfo.builder()
                 .uid("fb-uid-4004")
                 .email("pwduser@example.com")
                 .emailVerified(true)
                 .name("Password User")
+                .googleId("google-sub-4004")
                 .build();
 
-        when(firebaseTokenVerifier.verifyToken("pwd-conflict-token")).thenReturn(firebaseUser);
+        when(firebaseTokenVerifier.verifyToken("pwd-auto-link-token")).thenReturn(firebaseUser);
 
         FirebaseLoginRequest request = new FirebaseLoginRequest();
-        request.setIdToken("pwd-conflict-token");
+        request.setIdToken("pwd-auto-link-token");
 
         mockMvc.perform(post("/api/v1/auth/firebase")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("ACCOUNT_EXISTS_WITH_PASSWORD"));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                .andExpect(jsonPath("$.userId").value(originalUserId))
+                .andExpect(jsonPath("$.email").value("pwduser@example.com"))
+                .andExpect(jsonPath("$.gender").value("FEMALE"))
+                .andExpect(jsonPath("$.onboardingStatus").value("DISMISSED"));
 
-        User unchanged = userRepository.findByEmailIgnoreCase("pwduser@example.com").orElseThrow();
-        assertThat(unchanged.getFirebaseUid()).isNull();
+        assertThat(userRepository.count()).isEqualTo(initialUserCount);
+        User linked = userRepository.findById(originalUserId).orElseThrow();
+        assertThat(linked.getFirebaseUid()).isEqualTo("fb-uid-4004");
+        assertThat(linked.getGoogleId()).isEqualTo("google-sub-4004");
+        assertThat(linked.getMembershipTier()).isEqualTo(MembershipTier.PRO);
+        assertThat(linked.getPasswordHash()).isNotBlank();
     }
 
     @Test
