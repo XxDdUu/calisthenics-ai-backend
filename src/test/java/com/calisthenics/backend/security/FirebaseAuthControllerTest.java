@@ -2,8 +2,11 @@ package com.calisthenics.backend.security;
 
 import com.calisthenics.backend.security.dto.FirebaseLoginRequest;
 import com.calisthenics.backend.security.dto.FirebaseUserInfo;
+import com.calisthenics.backend.security.dto.LinkFirebaseWithPasswordRequest;
+import com.calisthenics.backend.security.dto.LoginRequest;
 import com.calisthenics.backend.security.dto.RefreshTokenRequest;
 import com.calisthenics.backend.user.Gender;
+import com.calisthenics.backend.user.MembershipTier;
 import com.calisthenics.backend.user.OnboardingStatus;
 import com.calisthenics.backend.user.Role;
 import com.calisthenics.backend.user.User;
@@ -278,5 +281,149 @@ public class FirebaseAuthControllerTest {
                 .andExpect(status().isUnauthorized());
 
         assertThat(userRepository.findByFirebaseUid("fb-uid-1001")).isEmpty();
+    }
+
+    @Test
+    void linkFirebaseWithPassword_ValidPassword_LinksGoogleToExistingUserWithoutDuplicates() throws Exception {
+        User existing = User.builder()
+                .email("linkme@example.com")
+                .passwordHash(passwordEncoder.encode("StrongPass123!"))
+                .fullName("Existing Athlete")
+                .role(Role.ROLE_USER)
+                .gender(Gender.MALE)
+                .onboardingStatus(OnboardingStatus.DISMISSED)
+                .membershipTier(MembershipTier.PRO)
+                .build();
+        existing = userRepository.save(existing);
+        long originalUserId = existing.getId();
+        long initialUserCount = userRepository.count();
+
+        FirebaseUserInfo firebaseUser = FirebaseUserInfo.builder()
+                .uid("fb-uid-link-1")
+                .email("linkme@example.com")
+                .emailVerified(true)
+                .name("Google Athlete")
+                .picture("https://example.com/avatar.png")
+                .googleId("google-sub-link-1")
+                .build();
+
+        when(firebaseTokenVerifier.verifyToken("valid-link-fb-token")).thenReturn(firebaseUser);
+
+        LinkFirebaseWithPasswordRequest linkRequest = new LinkFirebaseWithPasswordRequest();
+        linkRequest.setIdToken("valid-link-fb-token");
+        linkRequest.setPassword("StrongPass123!");
+
+        mockMvc.perform(post("/api/v1/auth/firebase/link")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(linkRequest)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty())
+                .andExpect(jsonPath("$.refreshToken").isNotEmpty())
+                .andExpect(jsonPath("$.userId").value(originalUserId))
+                .andExpect(jsonPath("$.email").value("linkme@example.com"))
+                .andExpect(jsonPath("$.gender").value("MALE"))
+                .andExpect(jsonPath("$.onboardingStatus").value("DISMISSED"));
+
+        assertThat(userRepository.count()).isEqualTo(initialUserCount);
+        User linked = userRepository.findById(originalUserId).orElseThrow();
+        assertThat(linked.getFirebaseUid()).isEqualTo("fb-uid-link-1");
+        assertThat(linked.getGoogleId()).isEqualTo("google-sub-link-1");
+        assertThat(linked.getMembershipTier()).isEqualTo(MembershipTier.PRO);
+        assertThat(linked.getPasswordHash()).isNotBlank();
+
+        // Subsequent Google sign-in via /firebase works directly
+        FirebaseLoginRequest fbLogin = new FirebaseLoginRequest();
+        fbLogin.setIdToken("valid-link-fb-token");
+        mockMvc.perform(post("/api/v1/auth/firebase")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(fbLogin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(originalUserId));
+
+        // Existing email/password login still works
+        LoginRequest pwdLogin = new LoginRequest();
+        pwdLogin.setEmail("linkme@example.com");
+        pwdLogin.setPassword("StrongPass123!");
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(pwdLogin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(originalUserId));
+    }
+
+    @Test
+    void linkFirebaseWithPassword_WrongPassword_ReturnsUnauthorizedAndDoesNotLink() throws Exception {
+        User existing = User.builder()
+                .email("wrongpwdlink@example.com")
+                .passwordHash(passwordEncoder.encode("CorrectPass123!"))
+                .fullName("Athlete")
+                .role(Role.ROLE_USER)
+                .build();
+        existing = userRepository.save(existing);
+
+        FirebaseUserInfo firebaseUser = FirebaseUserInfo.builder()
+                .uid("fb-uid-wrong-pwd")
+                .email("wrongpwdlink@example.com")
+                .emailVerified(true)
+                .googleId("google-sub-wrong-pwd")
+                .build();
+
+        when(firebaseTokenVerifier.verifyToken("fb-token-wrong-pwd")).thenReturn(firebaseUser);
+
+        LinkFirebaseWithPasswordRequest linkRequest = new LinkFirebaseWithPasswordRequest();
+        linkRequest.setIdToken("fb-token-wrong-pwd");
+        linkRequest.setPassword("WrongPass999!");
+
+        mockMvc.perform(post("/api/v1/auth/firebase/link")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(linkRequest)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("INVALID_PASSWORD"));
+
+        User unchanged = userRepository.findById(existing.getId()).orElseThrow();
+        assertThat(unchanged.getFirebaseUid()).isNull();
+        assertThat(unchanged.getGoogleId()).isNull();
+    }
+
+    @Test
+    void linkFirebaseWithPassword_GoogleIdentityOwnedByAnotherUser_ReturnsConflict409() throws Exception {
+        User otherUser = User.builder()
+                .email("other@example.com")
+                .firebaseUid("fb-uid-taken")
+                .googleId("google-sub-taken")
+                .fullName("Other User")
+                .role(Role.ROLE_USER)
+                .build();
+        userRepository.save(otherUser);
+
+        User targetUser = User.builder()
+                .email("target@example.com")
+                .passwordHash(passwordEncoder.encode("Secret123!"))
+                .fullName("Target User")
+                .role(Role.ROLE_USER)
+                .build();
+        targetUser = userRepository.save(targetUser);
+
+        FirebaseUserInfo firebaseUser = FirebaseUserInfo.builder()
+                .uid("fb-uid-taken")
+                .email("target@example.com")
+                .emailVerified(true)
+                .googleId("google-sub-taken")
+                .build();
+
+        when(firebaseTokenVerifier.verifyToken("fb-token-taken")).thenReturn(firebaseUser);
+
+        LinkFirebaseWithPasswordRequest linkRequest = new LinkFirebaseWithPasswordRequest();
+        linkRequest.setIdToken("fb-token-taken");
+        linkRequest.setPassword("Secret123!");
+
+        mockMvc.perform(post("/api/v1/auth/firebase/link")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(linkRequest)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("FIREBASE_ACCOUNT_CONFLICT"));
+
+        User unchangedTarget = userRepository.findById(targetUser.getId()).orElseThrow();
+        assertThat(unchangedTarget.getFirebaseUid()).isNull();
     }
 }

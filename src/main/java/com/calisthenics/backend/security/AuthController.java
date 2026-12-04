@@ -220,6 +220,15 @@ public class AuthController {
         return ResponseEntity.ok(response);
     }
 
+    @PostMapping({"/firebase/link", "/firebase/link/"})
+    @Operation(summary = "Verify existing account password and link Google/Firebase identity")
+    public ResponseEntity<AuthResponse> linkFirebaseWithPassword(
+            @Valid @RequestBody LinkFirebaseWithPasswordRequest request
+    ) {
+        AuthResponse response = firebaseAuthService.linkFirebaseWithPassword(request);
+        return ResponseEntity.ok(response);
+    }
+
     @PostMapping({"/google", "/google/"})
     @Operation(summary = "Authenticate or provision user using verified Google ID Token")
     public ResponseEntity<AuthResponse> authenticateWithGoogle(@Valid @RequestBody GoogleAuthRequest request) {
